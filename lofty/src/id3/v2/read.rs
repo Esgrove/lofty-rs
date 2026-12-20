@@ -314,4 +314,40 @@ mod tests {
 			assert_eq!(id3v2.title().as_deref(), Some("Foo title"));
 		}
 	}
+
+	#[test_log::test]
+	fn malformed_frame_otherwise_valid() {
+		use crate::config::ParsingMode;
+		use crate::prelude::*;
+
+		let malformed_frames = [
+			// Unknown text encoding
+			v3_frame(*b"COMM", b"\x07engbroken\0comment"),
+			// Not a date
+			v3_frame(*b"TDRL", b"\0www.example.com"),
+			// Invalid channel type
+			v3_frame(*b"RVA2", b"\0\x10\0\0\0\0\0\0\0\0"),
+		];
+
+		for malformed_frame in malformed_frames {
+			let frames = [
+				v3_frame(*b"TPE1", b"\0Bar artist"),
+				malformed_frame,
+				v3_frame(*b"TIT2", b"\0Foo title"),
+			];
+
+			let strict = ParseOptions::new().parsing_mode(ParsingMode::Strict);
+			assert!(parse_v3_frames(&frames, strict).is_err());
+
+			// Only the malformed frame is discarded
+			for parsing_mode in [ParsingMode::BestAttempt, ParsingMode::Relaxed] {
+				let parse_options = ParseOptions::new().parsing_mode(parsing_mode);
+				let id3v2 = parse_v3_frames(&frames, parse_options).unwrap();
+
+				assert_eq!(id3v2.len(), 2);
+				assert_eq!(id3v2.artist().as_deref(), Some("Bar artist"));
+				assert_eq!(id3v2.title().as_deref(), Some("Foo title"));
+			}
+		}
+	}
 }

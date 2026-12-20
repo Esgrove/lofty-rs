@@ -1582,16 +1582,20 @@ fn undersized_frames() {
 COMM\x00\x00\x00\x01\x00\x00\x00\
 TPE1\x00\x00\x00\x0B\x00\x00\x00Serial-ATA";
 
-	// Relaxed mode should parse the tag fine, skipping the comment
-	let tag = maybe_read_tag_with_options(
-		bad_tag,
-		ParseOptions::new().parsing_mode(ParsingMode::Relaxed),
-	)
-	.unwrap();
-	assert_eq!(tag.artist().as_deref(), Some("Serial-ATA"));
+	// BestAttempt and Relaxed modes should parse the tag fine, skipping the comment
+	for parsing_mode in [ParsingMode::BestAttempt, ParsingMode::Relaxed] {
+		let tag =
+			maybe_read_tag_with_options(bad_tag, ParseOptions::new().parsing_mode(parsing_mode))
+				.unwrap();
+		assert_eq!(tag.artist().as_deref(), Some("Serial-ATA"));
+	}
 
-	// Anything else should fail entirely
-	maybe_read_tag_with_options(bad_tag, ParseOptions::new()).unwrap_err();
+	// Strict mode should fail entirely
+	maybe_read_tag_with_options(
+		bad_tag,
+		ParseOptions::new().parsing_mode(ParsingMode::Strict),
+	)
+	.unwrap_err();
 }
 
 #[test_log::test]
