@@ -81,14 +81,11 @@ pub trait TagExt: Accessor + TagWriteExt + Into<Tag> + Sized + private::Sealed {
 		path: P,
 		write_options: WriteOptions,
 	) -> std::result::Result<(), FileEncodingError> {
-		TagExt::save_to(
-			self,
-			&mut std::fs::OpenOptions::new()
-				.read(true)
-				.write(true)
-				.open(path)?,
-			write_options,
-		)
+		let file = VerifiedFile::new_from_path(
+			path.as_ref(),
+			std::fs::OpenOptions::new().read(true).write(true),
+		)?;
+		save_to_verified(self, file, write_options)
 	}
 
 	/// Save the tag to a [`FileLike`]
@@ -106,15 +103,7 @@ pub trait TagExt: Accessor + TagWriteExt + Into<Tag> + Sized + private::Sealed {
 		F: FileLike,
 	{
 		let file = VerifiedFile::new(file, write_options.parse_options)?;
-
-		// Empty tag writes are allowed for read-only formats, since they'll be stripped
-		let support = file.format().tag_support(self.tag_type());
-		if support == TagSupport::Unsupported || (!support.is_writable() && !self.is_empty()) {
-			return Err(FileEncodingError::from(UnsupportedTagError).with_format(file.format()));
-		}
-
-		let format = file.format();
-		<Self as TagWriteExt>::save_to(self, file, write_options).map_err(|e| e.with_format(format))
+		save_to_verified(self, file, write_options)
 	}
 
 	#[allow(clippy::missing_errors_doc)]
@@ -197,6 +186,25 @@ pub(crate) trait TagRef {
 			.write_all(&bytes)
 			.map_err(|e| Self::EncodingError::from(e).into())
 	}
+}
+
+fn save_to_verified<T, F>(
+	tag: &T,
+	file: VerifiedFile<'_, F>,
+	write_options: WriteOptions,
+) -> std::result::Result<(), FileEncodingError>
+where
+	T: TagExt,
+	F: FileLike,
+{
+	// Empty tag writes are allowed for read-only formats, since they'll be stripped
+	let support = file.format().tag_support(tag.tag_type());
+	if support == TagSupport::Unsupported || (!support.is_writable() && !tag.is_empty()) {
+		return Err(FileEncodingError::from(UnsupportedTagError).with_format(file.format()));
+	}
+
+	let format = file.format();
+	<T as TagWriteExt>::save_to(tag, file, write_options).map_err(|e| e.with_format(format))
 }
 
 pub(crate) trait TagRefExt {
