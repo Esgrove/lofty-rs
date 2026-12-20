@@ -1758,3 +1758,38 @@ popm_tests! {
 	(StarRating::Four, 204),
 	(StarRating::Five, 255);
 }
+
+#[test_log::test]
+fn encrypted_frame_with_group_identifier() {
+	// A PRIV frame with the grouping identity, encryption, and data length indicator flags
+	let encrypted_frame: &[u8] = b"PRIV\x00\x00\x00\x10\x00\x45\
+	\x81\x80\x00\x00\x00\x0Aowner\x00data";
+	let title_frame: &[u8] = b"TIT2\x00\x00\x00\x0A\x00\x00\x00Foo title";
+
+	let mut tag_bytes = b"ID3\x04\x00\x00\x00\x00\x00\x2E".to_vec();
+	tag_bytes.extend(encrypted_frame);
+	tag_bytes.extend(title_frame);
+
+	let tag = maybe_read_tag_with_options(
+		&tag_bytes,
+		ParseOptions::new().parsing_mode(ParsingMode::Strict),
+	)
+	.unwrap();
+	assert_eq!(tag.len(), 2);
+	assert_eq!(tag.title().as_deref(), Some("Foo title"));
+
+	// The additional data comes in the order of the flags: group, method, then data length
+	let flags = tag
+		.get(&FrameId::Valid(Cow::Borrowed("PRIV")))
+		.unwrap()
+		.flags();
+	assert_eq!(flags.grouping_identity, Some(0x81));
+	assert_eq!(flags.encryption, Some(0x80));
+	assert_eq!(flags.data_length_indicator, Some(10));
+
+	// Writing the tag gives back the same frame
+	let mut written = Vec::new();
+	tag.dump_to(&mut written, WriteOptions::default().preferred_padding(0))
+		.unwrap();
+	assert_eq!(&written[10..10 + encrypted_frame.len()], encrypted_frame);
+}
