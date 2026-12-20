@@ -129,3 +129,62 @@ fn empty_id3_chunk_skipped_644() {
 	assert_eq!(file.file_type(), FileType::Aiff);
 	assert!(file.tag(TagType::Id3v2).is_none());
 }
+
+#[test_log::test]
+fn write_id3v2_with_trailing_byte() {
+	use lofty::id3::v2::Id3v2Tag;
+	use lofty::iff::aiff::AiffFile;
+
+	use std::io::{Cursor, Write};
+
+	fn chunk(fourcc: [u8; 4], content: &[u8]) -> Vec<u8> {
+		let mut chunk = fourcc.to_vec();
+		chunk.extend(u32::try_from(content.len()).unwrap().to_be_bytes());
+		chunk.extend(content);
+		if content.len() % 2 == 1 {
+			chunk.push(0);
+		}
+		chunk
+	}
+
+	// Mono, 4 sample frames, 16 bits, 44.1 kHz
+	let comm = [
+		0, 1, 0, 0, 0, 4, 0, 16, 0x40, 0x0E, 0xAC, 0x44, 0, 0, 0, 0, 0, 0,
+	];
+	let id3 = b"ID3\x04\x00\x00\x00\x00\x00\x11TPE1\x00\x00\x00\x07\x00\x00\x00Artist";
+
+	let mut form = b"AIFF".to_vec();
+	form.extend(chunk(*b"COMM", &comm));
+	form.extend(chunk(*b"SSND", &[0; 16]));
+	form.extend(chunk(*b"ID3 ", id3));
+	// A stray byte after the last chunk, counted in the FORM size
+	form.push(0);
+
+	let mut content = b"FORM".to_vec();
+	content.extend(u32::try_from(form.len()).unwrap().to_be_bytes());
+	content.extend(form);
+
+	let mut file = tempfile::tempfile().unwrap();
+	file.write_all(&content).unwrap();
+	file.rewind().unwrap();
+
+	let aiff = AiffFile::read_from(&mut file, ParseOptions::new()).unwrap();
+	let mut tag: Id3v2Tag = aiff.id3v2().unwrap().clone();
+	tag.set_title(String::from("Foo title"));
+
+	file.rewind().unwrap();
+	tag.save_to(&mut file, WriteOptions::default()).unwrap();
+
+	file.rewind().unwrap();
+	let mut written = Vec::new();
+	file.read_to_end(&mut written).unwrap();
+
+	let aiff = AiffFile::read_from(&mut Cursor::new(&written), ParseOptions::new()).unwrap();
+	let tag = aiff.id3v2().unwrap();
+	assert_eq!(tag.artist().as_deref(), Some("Artist"));
+	assert_eq!(tag.title().as_deref(), Some("Foo title"));
+
+	// The FORM size still covers the whole file
+	let form_size = u32::from_be_bytes(written[4..8].try_into().unwrap());
+	assert_eq!(u64::from(form_size) + 8, written.len() as u64);
+}
