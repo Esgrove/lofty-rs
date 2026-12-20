@@ -141,65 +141,53 @@ impl ParsedFrame<'static> {
 		}
 
 		// Restrict the reader to the frame content
-		let mut reader = reader.take(u64::from(size));
+		let mut content_reader = reader.take(u64::from(size));
+		let parsed = read_content(
+			&mut content_reader,
+			size,
+			id.clone(),
+			flags,
+			version,
+			parse_options,
+		)?;
 
-		// It seems like the flags are applied in the order:
+		// A content parser can stop before the end of the frame, for example at the null
+		// terminator that starts a URL frame. The rest of the frame has to be skipped, or the
+		// next frame header would be read from inside this frame.
+		skip_frame(Some(id), &mut content_reader, size)?;
+
+		Ok(parsed)
+	}
+}
+
+fn read_content<R: Read>(
+	reader: &mut R,
+	size: u32,
+	id: FrameId<'static>,
+	flags: FrameFlags,
+	version: Id3v2Version,
+	parse_options: ParseOptions,
+) -> Result<ParsedFrame<'static>, FrameParseError> {
+	// It seems like the flags are applied in the order:
+	//
+	// unsynchronization -> compression -> encryption
+	//
+	// Which all have their own needs, so this gets a little messy...
+	match flags {
+		// Possible combinations:
 		//
-		// unsynchronization -> compression -> encryption
-		//
-		// Which all have their own needs, so this gets a little messy...
-		match flags {
-			// Possible combinations:
-			//
-			// * unsynchronized + compressed + encrypted
-			// * unsynchronized + compressed
-			// * unsynchronized + encrypted
-			// * unsynchronized
-			FrameFlags {
-				unsynchronisation: true,
-				..
-			} => {
-				let mut unsynchronized_reader = UnsynchronizedStream::new(reader);
+		// * unsynchronized + compressed + encrypted
+		// * unsynchronized + compressed
+		// * unsynchronized + encrypted
+		// * unsynchronized
+		FrameFlags {
+			unsynchronisation: true,
+			..
+		} => {
+			let mut unsynchronized_reader = UnsynchronizedStream::new(reader);
 
-				if flags.compression {
-					let (id, mut compression_reader) =
-						handle_compression(id, unsynchronized_reader)?;
-
-					if flags.encryption.is_some() {
-						return handle_encryption(&mut compression_reader, size, id, flags);
-					}
-
-					return parse_frame(
-						&mut compression_reader,
-						size,
-						id,
-						flags,
-						version,
-						parse_options,
-					);
-				}
-
-				if flags.encryption.is_some() {
-					return handle_encryption(&mut unsynchronized_reader, size, id, flags);
-				}
-
-				return parse_frame(
-					&mut unsynchronized_reader,
-					size,
-					id,
-					flags,
-					version,
-					parse_options,
-				);
-			},
-			// Possible combinations:
-			//
-			// * compressed + encrypted
-			// * compressed
-			FrameFlags {
-				compression: true, ..
-			} => {
-				let (id, mut compression_reader) = handle_compression(id, reader)?;
+			if flags.compression {
+				let (id, mut compression_reader) = handle_compression(id, unsynchronized_reader)?;
 
 				if flags.encryption.is_some() {
 					return handle_encryption(&mut compression_reader, size, id, flags);
@@ -213,21 +201,56 @@ impl ParsedFrame<'static> {
 					version,
 					parse_options,
 				);
-			},
-			// Possible combinations:
-			//
-			// * encrypted
-			FrameFlags {
-				encryption: Some(_),
-				..
-			} => {
-				return handle_encryption(&mut reader, size, id, flags);
-			},
-			// Everything else that doesn't have special flags
-			_ => {
-				return parse_frame(&mut reader, size, id, flags, version, parse_options);
-			},
-		}
+			}
+
+			if flags.encryption.is_some() {
+				return handle_encryption(&mut unsynchronized_reader, size, id, flags);
+			}
+
+			return parse_frame(
+				&mut unsynchronized_reader,
+				size,
+				id,
+				flags,
+				version,
+				parse_options,
+			);
+		},
+		// Possible combinations:
+		//
+		// * compressed + encrypted
+		// * compressed
+		FrameFlags {
+			compression: true, ..
+		} => {
+			let (id, mut compression_reader) = handle_compression(id, reader)?;
+
+			if flags.encryption.is_some() {
+				return handle_encryption(&mut compression_reader, size, id, flags);
+			}
+
+			return parse_frame(
+				&mut compression_reader,
+				size,
+				id,
+				flags,
+				version,
+				parse_options,
+			);
+		},
+		// Possible combinations:
+		//
+		// * encrypted
+		FrameFlags {
+			encryption: Some(_),
+			..
+		} => {
+			return handle_encryption(reader, size, id, flags);
+		},
+		// Everything else that doesn't have special flags
+		_ => {
+			return parse_frame(reader, size, id, flags, version, parse_options);
+		},
 	}
 }
 
