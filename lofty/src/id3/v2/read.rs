@@ -350,4 +350,34 @@ mod tests {
 			}
 		}
 	}
+
+	#[test_log::test]
+	fn frame_inside_the_unread_rest_of_a_comment() {
+		use crate::config::ParsingMode;
+		use crate::prelude::*;
+
+		// The UTF-16 comment text ends at its terminator, and the rest of the frame holds the
+		// bytes of a whole frame, which must not be read as a frame of the tag
+		let mut comment = b"\x01eng\xFE\xFF\0\0\0c\0\0".to_vec();
+		comment.extend(v3_frame(*b"TIT2", b"\0Hidden title"));
+		let frames = [
+			v3_frame(*b"TIT2", b"\0Foo title"),
+			v3_frame(*b"COMM", &comment),
+			v3_frame(*b"TPE1", b"\0Bar artist"),
+		];
+
+		for parsing_mode in [
+			ParsingMode::Strict,
+			ParsingMode::BestAttempt,
+			ParsingMode::Relaxed,
+		] {
+			let parse_options = ParseOptions::new().parsing_mode(parsing_mode);
+			let id3v2 = parse_v3_frames(&frames, parse_options).unwrap();
+
+			assert_eq!(id3v2.len(), 3);
+			assert_eq!(id3v2.title().as_deref(), Some("Foo title"));
+			assert_eq!(id3v2.comment().as_deref(), Some("c"));
+			assert_eq!(id3v2.artist().as_deref(), Some("Bar artist"));
+		}
+	}
 }
