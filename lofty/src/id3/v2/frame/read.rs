@@ -79,60 +79,16 @@ impl ParsedFrame<'static> {
 			return Ok(Self::Skip);
 		}
 
-		// Get the encryption method symbol
-		if let Some(enc) = flags.encryption.as_mut() {
-			log::trace!("Reading encryption method symbol");
-
-			if size < 1 {
-				return Err(FrameParseError::undersized(id));
-			}
-
-			match reader.read_u8() {
-				Ok(sym) => *enc = sym,
-				Err(e) => {
-					return Err(FrameParseError::io(Some(id), e));
-				},
-			}
-
-			size -= 1;
-		}
-
-		// Get the group identifier
-		if let Some(group) = flags.grouping_identity.as_mut() {
-			log::trace!("Reading group identifier");
-
-			if size < 1 {
-				return Err(FrameParseError::undersized(id));
-			}
-
-			match reader.read_u8() {
-				Ok(sym) => *group = sym,
-				Err(e) => {
-					return Err(FrameParseError::io(Some(id), e));
-				},
-			}
-
-			size -= 1;
-		}
-
-		// Get the real data length
-		if flags.data_length_indicator.is_some() || flags.compression {
-			log::trace!("Reading data length indicator");
-
-			if size < 4 {
-				return Err(FrameParseError::undersized(id));
-			}
-
-			// For some reason, no one can follow the spec, so while a data length indicator is *written*
-			// the flag **isn't always set**
-			let len = match reader.read_u32::<BigEndian>() {
-				Ok(len) => len.unsynch(),
-				Err(e) => {
-					return Err(FrameParseError::io(Some(id), e));
-				},
-			};
-			flags.data_length_indicator = Some(len);
-			size -= 4;
+		// The additional data flags add their bytes in the order of the flags, which differs
+		// between ID3v2.3 and ID3v2.4
+		if version == Id3v2Version::V3 {
+			read_data_length_indicator(reader, &id, &mut flags, &mut size)?;
+			read_encryption_method(reader, &id, &mut flags, &mut size)?;
+			read_group_identifier(reader, &id, &mut flags, &mut size)?;
+		} else {
+			read_group_identifier(reader, &id, &mut flags, &mut size)?;
+			read_encryption_method(reader, &id, &mut flags, &mut size)?;
+			read_data_length_indicator(reader, &id, &mut flags, &mut size)?;
 		}
 
 		// Frames must have at least 1 byte, *after* all of the additional data flags can provide
@@ -229,6 +185,98 @@ impl ParsedFrame<'static> {
 			},
 		}
 	}
+}
+
+fn read_group_identifier<R>(
+	reader: &mut R,
+	id: &FrameId<'static>,
+	flags: &mut FrameFlags,
+	size: &mut u32,
+) -> Result<(), FrameParseError>
+where
+	R: Read + ?Sized,
+{
+	let Some(group) = flags.grouping_identity.as_mut() else {
+		return Ok(());
+	};
+
+	log::trace!("Reading group identifier");
+
+	if *size < 1 {
+		return Err(FrameParseError::undersized(id.clone()));
+	}
+
+	match reader.read_u8() {
+		Ok(sym) => *group = sym,
+		Err(e) => {
+			return Err(FrameParseError::io(Some(id.clone()), e));
+		},
+	}
+
+	*size -= 1;
+	Ok(())
+}
+
+fn read_encryption_method<R>(
+	reader: &mut R,
+	id: &FrameId<'static>,
+	flags: &mut FrameFlags,
+	size: &mut u32,
+) -> Result<(), FrameParseError>
+where
+	R: Read + ?Sized,
+{
+	let Some(enc) = flags.encryption.as_mut() else {
+		return Ok(());
+	};
+
+	log::trace!("Reading encryption method symbol");
+
+	if *size < 1 {
+		return Err(FrameParseError::undersized(id.clone()));
+	}
+
+	match reader.read_u8() {
+		Ok(sym) => *enc = sym,
+		Err(e) => {
+			return Err(FrameParseError::io(Some(id.clone()), e));
+		},
+	}
+
+	*size -= 1;
+	Ok(())
+}
+
+fn read_data_length_indicator<R>(
+	reader: &mut R,
+	id: &FrameId<'static>,
+	flags: &mut FrameFlags,
+	size: &mut u32,
+) -> Result<(), FrameParseError>
+where
+	R: Read + ?Sized,
+{
+	if flags.data_length_indicator.is_none() && !flags.compression {
+		return Ok(());
+	}
+
+	log::trace!("Reading data length indicator");
+
+	if *size < 4 {
+		return Err(FrameParseError::undersized(id.clone()));
+	}
+
+	// For some reason, no one can follow the spec, so while a data length indicator is *written*
+	// the flag **isn't always set**
+	let len = match reader.read_u32::<BigEndian>() {
+		Ok(len) => len.unsynch(),
+		Err(e) => {
+			return Err(FrameParseError::io(Some(id.clone()), e));
+		},
+	};
+	flags.data_length_indicator = Some(len);
+	*size -= 4;
+	Ok(())
 }
 
 #[cfg(feature = "id3v2_compression_support")]

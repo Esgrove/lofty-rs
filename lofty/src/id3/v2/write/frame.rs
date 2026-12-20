@@ -345,7 +345,8 @@ where
 	// Guaranteed to be `Some` at this point.
 	let method_symbol = flags.encryption.unwrap();
 
-	if method_symbol <= 0x80 {
+	// The method symbol must be a value between $80 and $F0
+	if !(0x80..=0xF0).contains(&method_symbol) {
 		return Err(FrameEncodingError::message(
 			Some(FrameId::Valid(String::from(name).into())),
 			"attempted to write an encrypted frame with an invalid method symbol",
@@ -355,13 +356,37 @@ where
 	if let Some(mut len) = flags.data_length_indicator
 		&& len > 0
 	{
-		write_frame_header(writer, name, (value.len() + 1) as u32, flags, write_options)?;
+		let group = flags.grouping_identity;
+
+		// Encryption method + data length indicator + group identifier (if needed)
+		let additional_len = 1 + 4 + usize::from(group.is_some());
+		write_frame_header(
+			writer,
+			name,
+			(value.len() + additional_len) as u32,
+			flags,
+			write_options,
+		)?;
 		if !write_options.use_id3v23 {
 			len = len.synch()?;
 		}
 
-		writer.write_u32::<BigEndian>(len)?;
-		writer.write_u8(method_symbol)?;
+		// The additional data flags add their bytes in the order of the flags, which differs
+		// between ID3v2.3 and ID3v2.4
+		if write_options.use_id3v23 {
+			writer.write_u32::<BigEndian>(len)?;
+			writer.write_u8(method_symbol)?;
+			if let Some(group) = group {
+				writer.write_u8(group)?;
+			}
+		} else {
+			if let Some(group) = group {
+				writer.write_u8(group)?;
+			}
+			writer.write_u8(method_symbol)?;
+			writer.write_u32::<BigEndian>(len)?;
+		}
+
 		writer.write_all(value)?;
 
 		return Ok(());
