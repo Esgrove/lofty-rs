@@ -457,6 +457,35 @@ fn remove_id3v2_by_path() {
 }
 
 #[test_log::test]
+fn save_id3v2_by_path_with_large_gap() {
+	// An ID3v2.3 tag with one TIT2 frame, then 2048 zero bytes before the first MPEG frame.
+	// The gap is larger than the default `max_junk_bytes`, so the format can't be determined
+	// from the content, only from the extension.
+	let mut content =
+		b"ID3\x03\x00\x00\x00\x00\x00\x0FTIT2\x00\x00\x00\x05\x00\x00\x00Foo".to_vec();
+	content.extend([0; 2048]);
+	for _ in 0..8 {
+		content.extend([0xFF, 0xFB, 0x90, 0x00]);
+		content.extend([0; 413]);
+	}
+
+	let mut file = tempfile::Builder::new().suffix(".mp3").tempfile().unwrap();
+	file.write_all(&content).unwrap();
+
+	let mut tag = Id3v2Tag::new();
+	tag.set_title(String::from("Bar title"));
+	tag.save_to_path(file.path(), WriteOptions::default())
+		.unwrap();
+
+	let tagged_file = lofty::read_from_path(file.path()).unwrap();
+	assert_eq!(tagged_file.file_type(), FileType::Mpeg);
+	assert_eq!(
+		tagged_file.tag(TagType::Id3v2).unwrap().title().as_deref(),
+		Some("Bar title")
+	);
+}
+
+#[test_log::test]
 fn remove_id3v1() {
 	crate::util::remove_tag_test("tests/files/assets/minimal/full_test.mp3", TagType::Id3v1);
 }
