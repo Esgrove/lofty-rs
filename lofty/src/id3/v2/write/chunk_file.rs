@@ -172,16 +172,22 @@ where
 		return Ok(());
 	}
 
-	// If we can't overwrite the existing tag, just write the new one at the end of the stream and
+	// If we can't overwrite the existing tag, just write the new one after the last chunk and
 	// strip out the old one. We have to rewrite the entire file anyway, might as well try to make
 	// future writes cheaper.
-	let mut insert_pos = file_context.stream_length;
+	//
+	// The stream can end with bytes that don't make up a chunk, so the new tag goes after the last
+	// chunk rather than at the end of the stream, or it wouldn't start on a chunk boundary.
+	let mut insert_pos = file_context.chunks_end;
+	let mut stream_length = file_context.stream_length;
 	if let Some(existing_id3_tag) = file_context.existing_id3_tag.clone() {
-		insert_pos -= existing_id3_tag.end - existing_id3_tag.start;
+		let existing_tag_len = existing_id3_tag.end - existing_id3_tag.start;
+		insert_pos -= existing_tag_len;
+		stream_length -= existing_tag_len;
 	}
 
 	let Some(updated_chunk_size) =
-		insert_pos
+		stream_length
 			.checked_add(tag_chunk_size)
 			.and_then(|updated_stream_len| {
 				Size::try_from_u64(updated_stream_len - Size::CHUNK_HEADER_LEN)
@@ -209,6 +215,7 @@ where
 
 struct IffFileContext {
 	stream_length: u64,
+	chunks_end: u64,
 	existing_id3_tag: Option<Range<u64>>,
 }
 
@@ -247,16 +254,17 @@ where
 		);
 	}
 
-	let mut context = IffFileContext {
-		stream_length: actual_stream_size,
-		existing_id3_tag: None,
-	};
-
 	let file = chunks.into_inner();
 
 	// RIFF....WAVE / FORM....AIFF / FRM8........DSD
 	let first_chunk_len = Size::CHUNK_HEADER_LEN + 4;
 	file.seek(SeekFrom::Start(first_chunk_len))?;
+
+	let mut context = IffFileContext {
+		stream_length: actual_stream_size,
+		chunks_end: first_chunk_len,
+		existing_id3_tag: None,
+	};
 
 	let mut chunks =
 		Chunks::<_, B, Size>::new(file, context.stream_length.saturating_sub(first_chunk_len));
@@ -264,23 +272,25 @@ where
 		.next(parse_options.parsing_mode)
 		.map_err(|e| handle_chunk_error(format, e))?
 	{
-		if chunk.fourcc == CHUNK_NAME_UPPER || chunk.fourcc == CHUNK_NAME_LOWER {
-			// Need to add `first_chunk_len` since we started the chunk reader at that offset
-			let chunk_start = chunk.start() + first_chunk_len;
+		let is_id3_chunk = chunk.fourcc == CHUNK_NAME_UPPER || chunk.fourcc == CHUNK_NAME_LOWER;
 
-			// Can't trust the written chunk size, since some encoders don't handle padding
-			// correctly, see Chunks::skip(). Since skip detects invalid padding, we just let it
-			// do the work and figure out where we are in the file afterwards.
-			chunks.skip().map_err(|e| handle_chunk_error(format, e))?;
+		// Need to add `first_chunk_len` since we started the chunk reader at that offset
+		let chunk_start = chunk.start() + first_chunk_len;
 
-			let chunk_end = chunks.stream_position() + first_chunk_len;
+		// Can't trust the written chunk size, since some encoders don't handle padding
+		// correctly, see Chunks::skip(). Since skip detects invalid padding, we just let it
+		// do the work and figure out where we are in the file afterwards.
+		chunks.skip().map_err(|e| handle_chunk_error(format, e))?;
 
+		let chunk_end = chunks.stream_position() + first_chunk_len;
+		context.chunks_end = chunk_end;
+
+		if is_id3_chunk && context.existing_id3_tag.is_none() {
 			log::debug!(
 				"Found existing ID3v2 chunk, size: {} bytes",
 				chunk_end - chunk_start
 			);
 			context.existing_id3_tag = Some(chunk_start..chunk_end);
-			break;
 		}
 	}
 
