@@ -261,4 +261,68 @@ mod tests {
 		assert_eq!(id3v2.track(), Some(1));
 		assert_eq!(id3v2.genre().as_deref(), Some("Classical"));
 	}
+
+	/// An ID3v2.3 frame without flags.
+	fn v3_frame(id: [u8; 4], body: &[u8]) -> Vec<u8> {
+		let mut frame = id.to_vec();
+		frame.extend(u32::try_from(body.len()).unwrap().to_be_bytes());
+		frame.extend([0, 0]);
+		frame.extend(body);
+		frame
+	}
+
+	/// Parse an ID3v2.3 tag made of the given frames.
+	fn parse_v3_frames(
+		frames: &[Vec<u8>],
+		parse_options: ParseOptions,
+	) -> Result<crate::id3::v2::Id3v2Tag, crate::id3::v2::error::Id3v2ParseError> {
+		use crate::id3::v2::header::Id3v2Header;
+
+		use std::io::Cursor;
+
+		let body = frames.concat();
+		let mut tag = b"ID3\x03\x00\x00".to_vec();
+		tag.extend([21, 14, 7, 0].map(|shift| ((body.len() >> shift) & 0x7F) as u8));
+		tag.extend(body);
+
+		let mut reader = Cursor::new(tag);
+		let header = Id3v2Header::parse(&mut reader, parse_options).unwrap();
+		parse_id3v2(&mut reader, header, parse_options)
+	}
+
+	#[test_log::test]
+	fn malformed_frame_otherwise_valid() {
+		use crate::config::ParsingMode;
+		use crate::prelude::*;
+
+		let malformed_frames = [
+			// Unknown text encoding
+			v3_frame(*b"COMM", b"\x07engbroken\0comment"),
+			// Not a date
+			v3_frame(*b"TDRL", b"\0www.example.com"),
+			// Invalid channel type
+			v3_frame(*b"RVA2", b"\0\x10\0\0\0\0\0\0\0\0"),
+		];
+
+		for malformed_frame in malformed_frames {
+			let frames = [
+				v3_frame(*b"TPE1", b"\0Bar artist"),
+				malformed_frame,
+				v3_frame(*b"TIT2", b"\0Foo title"),
+			];
+
+			let strict = ParseOptions::new().parsing_mode(ParsingMode::Strict);
+			assert!(parse_v3_frames(&frames, strict).is_err());
+
+			// Only the malformed frame is discarded
+			for parsing_mode in [ParsingMode::BestAttempt, ParsingMode::Relaxed] {
+				let parse_options = ParseOptions::new().parsing_mode(parsing_mode);
+				let id3v2 = parse_v3_frames(&frames, parse_options).unwrap();
+
+				assert_eq!(id3v2.len(), 2);
+				assert_eq!(id3v2.artist().as_deref(), Some("Bar artist"));
+				assert_eq!(id3v2.title().as_deref(), Some("Foo title"));
+			}
+		}
+	}
 }

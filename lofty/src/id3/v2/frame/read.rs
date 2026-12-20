@@ -285,7 +285,17 @@ fn parse_frame<R: Read>(
 	parse_options: ParseOptions,
 ) -> Result<ParsedFrame<'static>, FrameParseError> {
 	match parse_content(reader, id, size, flags, version, parse_options) {
-		Some(result) => result.map(ParsedFrame::Next),
+		Some(Ok(frame)) => Ok(ParsedFrame::Next(frame)),
+		Some(Err(err)) => match parse_options.parsing_mode {
+			ParsingMode::Strict => Err(err),
+			ParsingMode::BestAttempt | ParsingMode::Relaxed => {
+				log::warn!("Failed to parse frame content, skipping: {}", err);
+
+				// Skip the rest of this frame and continue reading
+				skip_frame(None, reader, size)?;
+				Ok(ParsedFrame::Skip)
+			},
+		},
 		None => {
 			skip_frame(None, reader, size)?;
 			Ok(ParsedFrame::Skip)
