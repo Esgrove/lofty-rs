@@ -482,13 +482,15 @@ impl Accessor for Id3v2Tag {
 	}
 
 	fn date(&self) -> Option<Timestamp> {
-		if let Some(Frame::Timestamp(TimestampFrame { timestamp, .. })) =
-			self.get(&RECORDING_TIME_ID)
-		{
-			return Some(*timestamp);
+		match self.get(&RECORDING_TIME_ID)? {
+			Frame::Timestamp(TimestampFrame { timestamp, .. }) => Some(*timestamp),
+			// A date that a timestamp cannot reproduce is kept as text
+			Frame::Text(TextInformationFrame { value, .. }) => value
+				.parse::<Timestamp>()
+				.ok()
+				.filter(|timestamp| timestamp.verify().is_ok()),
+			_ => None,
 		}
-
-		None
 	}
 
 	fn set_date(&mut self, value: Timestamp) {

@@ -323,8 +323,8 @@ mod tests {
 		let malformed_frames = [
 			// Unknown text encoding
 			v3_frame(*b"COMM", b"\x07engbroken\0comment"),
-			// Not a date
-			v3_frame(*b"TDRL", b"\0www.example.com"),
+			// A date in an unknown text encoding
+			v3_frame(*b"TDRL", b"\x072021"),
 			// Invalid channel type
 			v3_frame(*b"RVA2", b"\0\x10\0\0\0\0\0\0\0\0"),
 		];

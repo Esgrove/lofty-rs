@@ -1626,6 +1626,70 @@ fn wxxx_frame_encodings() {
 }
 
 #[test_log::test]
+fn dates_that_are_no_timestamps_keep_their_text() {
+	fn write(id: &'static str, text: &str, options: WriteOptions) -> Vec<u8> {
+		let mut tag = Id3v2Tag::new();
+		tag.insert(Frame::Text(TextInformationFrame::new(
+			FrameId::Valid(Cow::Borrowed(id)),
+			TextEncoding::UTF16,
+			text.to_owned(),
+		)));
+
+		let mut tag_bytes = Vec::new();
+		tag.dump_to(&mut tag_bytes, options).unwrap();
+		tag_bytes
+	}
+
+	const TDRC: FrameId<'_> = FrameId::Valid(Cow::Borrowed("TDRC"));
+	for text in [
+		"2021-25-12",
+		"1999-2001",
+		"2021/05/03",
+		"May 2021",
+		"2021 05 03",
+		"20210503",
+		"2021-05-03T10:30:00Z",
+		"99",
+		" 2021",
+	] {
+		let v4 = WriteOptions::new();
+		let v3 = WriteOptions::new().use_id3v23(true);
+		for (id, options) in [("TDRC", v4), ("TYER", v3), ("TDRC", v3)] {
+			let bytes = write(id, text, options);
+			let tag = maybe_read_tag_with_options(&bytes, ParseOptions::new()).unwrap();
+			assert_eq!(tag.get_text(&TDRC), Some(text), "{id}");
+
+			// The tag is written back with the same text
+			let mut rewritten = Vec::new();
+			tag.dump_to(&mut rewritten, options).unwrap();
+			let tag = maybe_read_tag_with_options(&rewritten, ParseOptions::new()).unwrap();
+			assert_eq!(tag.get_text(&TDRC), Some(text), "{id}");
+		}
+	}
+
+	// A usable date is still available from text that a timestamp would change
+	let tag = |text| {
+		let bytes = write("TDRC", text, WriteOptions::new());
+		maybe_read_tag_with_options(&bytes, ParseOptions::new()).unwrap()
+	};
+	assert_eq!(
+		tag("20210503").date(),
+		Some(Timestamp {
+			year: 2021,
+			month: Some(5),
+			day: Some(3),
+			..Timestamp::default()
+		})
+	);
+	assert_eq!(tag("2021-25-12").date(), None);
+
+	// Strict mode refuses it
+	let bytes = write("TDRC", "May 2021", WriteOptions::new());
+	let strict = ParseOptions::new().parsing_mode(ParsingMode::Strict);
+	maybe_read_tag_with_options(&bytes, strict).unwrap_err();
+}
+
+#[test_log::test]
 fn tyer() {
 	// https://github.com/Serial-ATA/lofty-rs/issues/794
 	//

@@ -39,6 +39,7 @@ pub use sync_text::{SyncTextContentType, SynchronizedTextFrame, TimestampFormat}
 pub use table_of_contents_frame::{ChapterTableOfContentsFrame, CtocFlags};
 pub use text_information_frame::TextInformationFrame;
 pub use timestamp_frame::TimestampFrame;
+pub(crate) use timestamp_frame::exact_timestamp;
 pub use unique_file_identifier::UniqueFileIdentifierFrame;
 pub use url_link_frame::UrlLinkFrame;
 

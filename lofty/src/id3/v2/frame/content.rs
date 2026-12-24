@@ -134,9 +134,10 @@ pub(super) fn parse_content<R: Read>(
 			.map(Frame::Private),
 		"TDEN" | "TDOR" | "TDRC" | "TDRL" | "TDTG" => {
 			verify_size::<TimestampFrame<'_>>(id, size, version, parse_options.parsing_mode)?
-				.and_then(|id| TimestampFrame::parse(reader, parse_options.parsing_mode, id, flags))
+				.and_then(|id| {
+					TimestampFrame::parse_or_text(reader, parse_options.parsing_mode, id, flags)
+				})
 				.transpose()?
-				.map(Frame::Timestamp)
 		},
 		i if i.starts_with('T') => {
 			verify_size::<TextInformationFrame<'_>>(id, size, version, parse_options.parsing_mode)?

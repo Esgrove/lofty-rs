@@ -1,11 +1,12 @@
-use super::FrameConstraints;
+use super::{FrameConstraints, TextInformationFrame};
 use crate::config::{ParsingMode, WriteOptions};
 use crate::id3::v2::error::FrameParseError;
 use crate::id3::v2::frame::error::FrameEncodingError;
-use crate::id3::v2::{FrameFlags, FrameHeader, FrameId};
+use crate::id3::v2::{Frame, FrameFlags, FrameHeader, FrameId};
 use crate::tag::items::Timestamp;
 use crate::util::text::{TextDecodeOptions, TextEncoding, decode_text};
 
+use std::borrow::Cow;
 use std::io::Read;
 
 use byteorder::ReadBytesExt;
@@ -84,25 +85,8 @@ impl<'a> TimestampFrame<'a> {
 	where
 		R: Read,
 	{
-		let encoding_byte = match reader.read_u8() {
-			Ok(byte) => byte,
-			Err(e) => return Err(FrameParseError::new(Some(id.into_owned()), Box::new(e))),
-		};
-
-		let encoding = match TextEncoding::try_from(encoding_byte) {
-			Ok(encoding) => encoding,
-			Err(e) if parse_mode != ParsingMode::Relaxed => {
-				return Err(FrameParseError::new(Some(id.into_owned()), Box::new(e)));
-			},
-			Err(_) => return Ok(None),
-		};
-
-		let value = match decode_text(
-			reader,
-			TextDecodeOptions::new(parse_mode).encoding(encoding),
-		) {
-			Ok(value) => value.content,
-			Err(e) => return Err(FrameParseError::new(Some(id.into_owned()), Box::new(e))),
+		let Some((encoding, value)) = read_text(reader, parse_mode, &id)? else {
+			return Ok(None);
 		};
 
 		let reader = &mut value.as_bytes();
@@ -130,6 +114,50 @@ impl<'a> TimestampFrame<'a> {
 		}))
 	}
 
+	/// Read a timestamp frame, keeping text that a [`Timestamp`] cannot reproduce as a [`Frame::Text`]
+	///
+	/// Taggers write all kinds of dates under these IDs, such as `1999-2001` or `May 2021`.
+	/// Outside of [`ParsingMode::Strict`], these would otherwise be lost or altered when the tag is written back.
+	///
+	/// # Errors
+	///
+	/// See [`TimestampFrame::parse()`]
+	pub(crate) fn parse_or_text<R>(
+		reader: &mut R,
+		parse_mode: ParsingMode,
+		id: FrameId<'a>,
+		frame_flags: FrameFlags,
+	) -> Result<Option<Frame<'a>>, FrameParseError>
+	where
+		R: Read,
+	{
+		if parse_mode == ParsingMode::Strict {
+			return Ok(Self::parse(reader, parse_mode, id, frame_flags)?.map(Frame::Timestamp));
+		}
+
+		let Some((encoding, value)) = read_text(reader, parse_mode, &id)? else {
+			return Ok(None);
+		};
+
+		if value.is_empty() {
+			return Ok(None);
+		}
+
+		let header = FrameHeader::new(id, frame_flags);
+		Ok(Some(match exact_timestamp(&value) {
+			Some(timestamp) => Frame::Timestamp(TimestampFrame {
+				header,
+				encoding,
+				timestamp,
+			}),
+			None => Frame::Text(TextInformationFrame {
+				header,
+				encoding,
+				value: Cow::Owned(value),
+			}),
+		}))
+	}
+
 	/// Convert a [`TimestampFrame`] to a byte vec
 	///
 	/// # Errors
@@ -154,6 +182,43 @@ impl<'a> TimestampFrame<'a> {
 
 		Ok(encoded_text)
 	}
+}
+
+/// Read the encoding and the text of a timestamp frame
+fn read_text<R>(
+	reader: &mut R,
+	parse_mode: ParsingMode,
+	id: &FrameId<'_>,
+) -> Result<Option<(TextEncoding, String)>, FrameParseError>
+where
+	R: Read,
+{
+	let encoding_byte = match reader.read_u8() {
+		Ok(byte) => byte,
+		Err(e) => return Err(FrameParseError::new(Some(id.to_owned()), Box::new(e))),
+	};
+
+	let encoding = match TextEncoding::try_from(encoding_byte) {
+		Ok(encoding) => encoding,
+		Err(e) if parse_mode != ParsingMode::Relaxed => {
+			return Err(FrameParseError::new(Some(id.to_owned()), Box::new(e)));
+		},
+		Err(_) => return Ok(None),
+	};
+
+	match decode_text(
+		reader,
+		TextDecodeOptions::new(parse_mode).encoding(encoding),
+	) {
+		Ok(value) => Ok(Some((encoding, value.content))),
+		Err(e) => Err(FrameParseError::new(Some(id.to_owned()), Box::new(e))),
+	}
+}
+
+/// Parse text that is a valid timestamp, and is written back as the same text
+pub(crate) fn exact_timestamp(text: &str) -> Option<Timestamp> {
+	let timestamp = text.parse::<Timestamp>().ok()?;
+	(timestamp.verify().is_ok() && timestamp.to_string() == text).then_some(timestamp)
 }
 
 impl TimestampFrame<'_> {

@@ -1,9 +1,12 @@
 use crate::config::WriteOptions;
 use crate::id3::v2::frame::error::FrameEncodingError;
 use crate::id3::v2::frame::{FrameEncodingContext, FrameFlags};
+use crate::id3::v2::items::exact_timestamp;
 use crate::id3::v2::tag::GenresIter;
 use crate::id3::v2::util::synchsafe::SynchsafeInteger;
-use crate::id3::v2::{Frame, FrameId, Id3v2Version, KeyValueFrame, TextInformationFrame};
+use crate::id3::v2::{
+	Frame, FrameId, Id3v2Version, KeyValueFrame, TextInformationFrame, TimestampFrame,
+};
 use crate::tag::items::Timestamp;
 
 use std::borrow::Cow;
@@ -89,6 +92,27 @@ where
 			// TDRC (Recording time) gets split into three frames: TYER, TDAT, and TIME
 			"TDOR" | "TDRC" => {
 				let is_tdor = frame.id_str() == "TDOR";
+
+				if let Frame::Text(f) = &mut frame {
+					if let Some(timestamp) = exact_timestamp(&f.value) {
+						let id = f.header.id.clone();
+						frame = Frame::Timestamp(TimestampFrame::new(id, f.encoding, timestamp));
+					} else {
+						// A date that a timestamp cannot reproduce, which keeps its text
+						let id = if is_tdor { "TORY" } else { "TYER" };
+						f.header.id = FrameId::Valid(id.into());
+						f.encoding = f.encoding.to_id3v23();
+					}
+				}
+
+				if let Frame::Text(f) = &frame {
+					let flags = f.header.flags;
+					if let Some(value) = frame.as_bytes(&mut ctx)? {
+						write_frame(writer, frame.id().as_str(), flags, &value, write_options)?;
+					}
+
+					continue;
+				}
 
 				let Frame::Timestamp(f) = &mut frame else {
 					log::warn!(
