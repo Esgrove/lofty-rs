@@ -1667,6 +1667,23 @@ fn dates_that_are_no_timestamps_keep_their_text() {
 		}
 	}
 
+	// An ID3v2.3 tag with a swapped day and month
+	let mut tag = Id3v2Tag::new();
+	for (id, text) in [("TYER", "2021"), ("TDAT", "1225"), ("TIME", "2460")] {
+		tag.insert(Frame::Text(TextInformationFrame::new(
+			FrameId::Valid(Cow::Borrowed(id)),
+			TextEncoding::UTF16,
+			text,
+		)));
+	}
+	let mut bytes = Vec::new();
+	tag.dump_to(&mut bytes, WriteOptions::new().use_id3v23(true))
+		.unwrap();
+	let tag = maybe_read_tag_with_options(&bytes, ParseOptions::new()).unwrap();
+	assert_eq!(tag.len(), 1);
+	assert_eq!(tag.get_text(&TDRC), Some("2021-25-12T24:60"));
+	tag.dump_to(&mut Vec::new(), WriteOptions::new()).unwrap();
+
 	// A usable date is still available from text that a timestamp would change
 	let tag = |text| {
 		let bytes = write("TDRC", text, WriteOptions::new());

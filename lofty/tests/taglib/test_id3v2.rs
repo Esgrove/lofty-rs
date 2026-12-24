@@ -902,9 +902,7 @@ fn test_render_user_text_identification_frame() {
 	);
 }
 
-// TODO: iTunes, being the great application it is writes unsynchronized integers for sizes. There's no *great* way to detect this.
 #[test_log::test]
-#[ignore = "iTunes bug that isn't handled yet"]
 fn test_itunes_24_frame_size() {
 	let mut file = temp_file!("tests/taglib/data/005411.id3");
 	let f = MpegFile::read_from(&mut file, ParseOptions::new().read_properties(false)).unwrap();

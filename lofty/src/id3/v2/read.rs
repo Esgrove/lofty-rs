@@ -3,8 +3,10 @@ use super::header::Id3v2Header;
 use super::tag::Id3v2Tag;
 use crate::config::{ParseOptions, ParsingMode};
 use crate::id3::v2::error::{FrameParseError, Id3v2ParseError};
-use crate::id3::v2::util::synchsafe::UnsynchronizedStream;
-use crate::id3::v2::{Frame, FrameId, FrameList, Id3v2TagFlags, Id3v2Version, TimestampFrame};
+use crate::id3::v2::util::synchsafe::{SynchsafeInteger, UnsynchronizedStream};
+use crate::id3::v2::{
+	Frame, FrameId, FrameList, Id3v2TagFlags, Id3v2Version, TextInformationFrame, TimestampFrame,
+};
 
 use std::borrow::Cow;
 use std::io::Read;
@@ -37,6 +39,13 @@ where
 
 		// Get the `Take` back from the `UnsynchronizedStream`
 		tag_bytes = unsynchronized_reader.into_inner();
+	} else if header.version == Id3v2Version::V4
+		&& parse_options.parsing_mode != ParsingMode::Strict
+	{
+		let mut content = Vec::new();
+		tag_bytes.read_to_end(&mut content)?;
+		repair_plain_frame_sizes(&mut content);
+		ret = read_all_frames_into_tag(&mut content.as_slice(), header, parse_options)?;
 	} else {
 		ret = read_all_frames_into_tag(&mut tag_bytes, header, parse_options)?;
 	}
@@ -50,6 +59,55 @@ where
 	}
 
 	Ok(ret)
+}
+
+/// Rewrite the plain frame sizes of an ID3v2.4 tag as synchsafe integers
+///
+/// Old versions of iTunes wrote ID3v2.4 tags with the plain sizes of ID3v2.3.
+/// Both kinds are equal below 128. A larger size is only considered plain when a frame, the padding,
+/// or the end of the tag follows the plain size, and nothing of the sort follows the synchsafe one.
+fn repair_plain_frame_sizes(content: &mut [u8]) {
+	const HEADER_LEN: usize = 10;
+
+	let ends_frame = |content: &[u8], position: usize| {
+		let Some(rest) = content.get(position..) else {
+			return false;
+		};
+
+		match rest.first_chunk::<4>() {
+			Some(id) if id[0] != 0 => id
+				.iter()
+				.all(|c| c.is_ascii_uppercase() || c.is_ascii_digit()),
+			_ => rest.iter().all(|byte| *byte == 0),
+		}
+	};
+
+	let mut position = 0;
+	while let Some(header) = content
+		.get(position..)
+		.and_then(|rest| rest.first_chunk::<HEADER_LEN>())
+	{
+		if header[0] == 0 {
+			break;
+		}
+
+		let plain = u32::from_be_bytes([header[4], header[5], header[6], header[7]]);
+		let is_synchsafe = plain & 0x8080_8080 == 0;
+		let content_start = position + HEADER_LEN;
+
+		let mut size = plain.unsynch();
+		if plain > 127
+			&& !(is_synchsafe && ends_frame(content, content_start + size as usize))
+			&& ends_frame(content, content_start.saturating_add(plain as usize))
+			&& let Ok(synchsafe) = plain.synch()
+		{
+			log::warn!("Found a plain frame size in an ID3v2.4 tag, treating it as synchsafe");
+			content[position + 4..position + 8].copy_from_slice(&synchsafe.to_be_bytes());
+			size = plain;
+		}
+
+		position = content_start + size as usize;
+	}
 }
 
 fn construct_tdrc_from_v3(
@@ -130,11 +188,16 @@ fn construct_tdrc_from_v3(
 		time_used = true;
 	}
 
-	tag.insert(Frame::Timestamp(TimestampFrame::new(
-		FrameId::Valid(Cow::Borrowed("TDRC")),
-		year_frame.encoding,
-		tdrc,
-	)));
+	// A `TDAT` frame with a swapped day and month makes an impossible date, which can only be kept as text
+	tag.insert(if tdrc.verify().is_ok() {
+		Frame::Timestamp(TimestampFrame::new(TDRC, year_frame.encoding, tdrc))
+	} else {
+		Frame::Text(TextInformationFrame::new(
+			TDRC,
+			year_frame.encoding,
+			tdrc.to_string(),
+		))
+	});
 
 	if date_used {
 		let _ = tag.remove(&TDAT);
@@ -260,6 +323,67 @@ mod tests {
 		);
 		assert_eq!(id3v2.track(), Some(1));
 		assert_eq!(id3v2.genre().as_deref(), Some("Classical"));
+	}
+
+	#[test_log::test]
+	fn plain_frame_sizes_in_v4() {
+		use crate::config::ParsingMode;
+		use crate::id3::v2::FrameId;
+		use crate::id3::v2::header::Id3v2Header;
+		use crate::id3::v2::util::synchsafe::SynchsafeInteger;
+		use crate::prelude::*;
+
+		use std::borrow::Cow;
+		use std::io::Cursor;
+
+		let parse = |bodies: [&[u8]; 3], plain: bool, padding: usize, parsing_mode| {
+			let mut content = Vec::new();
+			for (id, body) in [b"TIT2", b"TPE1", b"TALB"].into_iter().zip(bodies) {
+				let size = u32::try_from(body.len()).unwrap();
+				content.extend(id);
+				content.extend(if plain { size } else { size.synch().unwrap() }.to_be_bytes());
+				content.extend([0, 0]);
+				content.extend(body);
+			}
+			content.resize(content.len() + padding, 0);
+
+			let mut tag = b"ID3\x04\x00\x00".to_vec();
+			let size = u32::try_from(content.len()).unwrap();
+			tag.extend(size.synch().unwrap().to_be_bytes());
+			tag.extend(content);
+
+			let parse_options = ParseOptions::new().parsing_mode(parsing_mode);
+			let mut reader = Cursor::new(tag);
+			let header = Id3v2Header::parse(&mut reader, parse_options).unwrap();
+			parse_id3v2(&mut reader, header, parse_options)
+		};
+
+		let text = |len: usize| [b"\x03".as_slice(), &vec![b'a'; len]].concat();
+		// Sizes with and without the high bit of a byte, around the lengths where both kinds differ
+		for len in [1, 126, 127, 199, 255, 256, 300, 16_383, 16_384, 40_000] {
+			let (long, short) = (text(len), text(5));
+			for bodies in [
+				[&*long, &*short, &*long],
+				[&*short, &*long, &*short],
+				[&*long, &*long, &*long],
+			] {
+				for (plain, padding) in [(false, 0), (false, 64), (true, 0), (true, 64)] {
+					for parsing_mode in [ParsingMode::BestAttempt, ParsingMode::Relaxed] {
+						let tag = parse(bodies, plain, padding, parsing_mode).unwrap();
+						assert_eq!(tag.len(), 3, "{len} {plain}");
+						for (id, body) in ["TIT2", "TPE1", "TALB"].into_iter().zip(bodies) {
+							let value = tag.get_text(&FrameId::Valid(Cow::Borrowed(id)));
+							assert_eq!(value.map(str::len), Some(body.len() - 1), "{len} {plain}");
+						}
+					}
+				}
+			}
+		}
+
+		// Strict mode reads the sizes as they are
+		let (long, short) = (text(255), text(5));
+		let tag = parse([&long, &short, &long], true, 0, ParsingMode::Strict);
+		assert!(tag.is_err() || tag.unwrap().artist().is_none());
 	}
 
 	/// An ID3v2.3 frame without flags.

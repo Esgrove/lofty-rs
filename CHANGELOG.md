@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **ID3v2**: Plain frame sizes in ID3v2.4 tags, as written by old versions of iTunes, are now detected outside of `ParsingMode::Strict`
 - **ID3v2**: Dates that a `Timestamp` cannot reproduce, such as `1999-2001`, are now kept as `Frame::Text` instead of being dropped or failing to write
 - **Ilst**: Fixed UTF-16 atoms being written with UTF-8 data ([PR](https://github.com/Serial-ATA/lofty-rs/pull/834))
 - **MP4**:
