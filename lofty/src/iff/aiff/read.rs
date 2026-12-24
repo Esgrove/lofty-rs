@@ -104,7 +104,7 @@ where
 				stream_len = chunk.size() as u32;
 			},
 			b"ANNO" if parse_options.read_tags => {
-				annotations.push(chunk.read_string(None)?);
+				annotations.push(chunk.read_text(None, parse_options.parsing_mode)?);
 			},
 			// These four chunks are expected to appear at most once per file,
 			// so there's no need to replace anything we already read
@@ -119,7 +119,7 @@ where
 			b"NAME" if text_chunks.name.is_none() && parse_options.read_tags => {
 				text_chunks.name = Some(
 					chunk
-						.read_string(None)
+						.read_text(None, parse_options.parsing_mode)
 						.map_err(AiffTextChunksParseError::from)
 						.map_err(TagParseError::from)?,
 				);
@@ -127,7 +127,7 @@ where
 			b"AUTH" if text_chunks.author.is_none() && parse_options.read_tags => {
 				text_chunks.author = Some(
 					chunk
-						.read_string(None)
+						.read_text(None, parse_options.parsing_mode)
 						.map_err(AiffTextChunksParseError::from)
 						.map_err(TagParseError::from)?,
 				);
@@ -135,7 +135,7 @@ where
 			b"(c) " if text_chunks.copyright.is_none() && parse_options.read_tags => {
 				text_chunks.copyright = Some(
 					chunk
-						.read_string(None)
+						.read_text(None, parse_options.parsing_mode)
 						.map_err(AiffTextChunksParseError::from)
 						.map_err(TagParseError::from)?,
 				);
@@ -211,7 +211,7 @@ where
 		let marker_id = chunk.read_u16::<BigEndian>()?;
 		let size = chunk.read_u16::<BigEndian>()?;
 
-		let text = chunk.read_string(Some(u64::from(size)))?;
+		let text = chunk.read_text(Some(u64::from(size)), parse_options.parsing_mode)?;
 
 		comments.push(Comment {
 			timestamp,

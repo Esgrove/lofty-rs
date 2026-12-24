@@ -608,6 +608,32 @@ mod tests {
 	}
 
 	#[test_log::test]
+	fn latin1_text_chunks() {
+		let mut file =
+			b"FORM\0\0\0\x28AIFFNAME\0\0\0\x04Caf\xE9ANNO\0\0\0\x08\xC5ngstr\xF6m".to_vec();
+		file[7] = (file.len() - 8) as u8;
+
+		let read = |file: &[u8], mode| {
+			let options = ParseOptions::new()
+				.read_properties(false)
+				.parsing_mode(mode);
+			super::super::read::read_from(&mut Cursor::new(file), options)
+		};
+
+		let text_chunks = read(&file, ParsingMode::BestAttempt)
+			.unwrap()
+			.text_chunks_tag
+			.unwrap();
+		assert_eq!(text_chunks.name.as_deref(), Some("Café"));
+		assert_eq!(
+			text_chunks.annotations.as_deref(),
+			Some(&[String::from("Ångström")][..])
+		);
+
+		assert!(read(&file, ParsingMode::Strict).is_err());
+	}
+
+	#[test_log::test]
 	fn aiff_text_re_read() {
 		let tag = crate::tag::utils::test_utils::read_path("tests/tags/assets/test.aiff_text");
 		let parsed_tag = super::super::read::read_from(

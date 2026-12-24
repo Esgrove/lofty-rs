@@ -4,7 +4,7 @@ use crate::id3::v2::error::Id3v2ParseError;
 use crate::id3::v2::tag::Id3v2Tag;
 use crate::iff::error::ChunkParseError;
 use crate::macros::try_vec;
-use crate::util::text::utf8_decode;
+use crate::util::text::{latin1_decode, trim_end_nulls, utf8_decode};
 
 use std::io::{Read, Seek, SeekFrom, Take, Write};
 use std::marker::PhantomData;
@@ -284,6 +284,28 @@ impl<R: Read + Seek, B, Size> Chunk<'_, R, B, Size> {
 	pub fn read_string(&mut self, size: Option<u64>) -> Result<String, ChunkParseError> {
 		let content = self.read_size(size.unwrap_or(self.size()))?;
 		utf8_decode(content).map_err(|e| ChunkParseError::from(e).with_fourcc(self.fourcc))
+	}
+
+	/// Read text that should be ASCII from the chunk
+	///
+	/// Outside of [`ParsingMode::Strict`], text that isn't valid UTF-8 is assumed to be Latin-1,
+	/// as written by older software.
+	///
+	/// If `size` isn't provided, the text is assumed to take up the entire chunk's content.
+	pub fn read_text(
+		&mut self,
+		size: Option<u64>,
+		parsing_mode: ParsingMode,
+	) -> Result<String, ChunkParseError> {
+		if parsing_mode == ParsingMode::Strict {
+			return self.read_string(size);
+		}
+
+		let content = self.read_size(size.unwrap_or(self.size()))?;
+		let mut text =
+			String::from_utf8(content).unwrap_or_else(|error| latin1_decode(error.as_bytes()));
+		trim_end_nulls(&mut text);
+		Ok(text)
 	}
 
 	/// Read the entire chunk's content
